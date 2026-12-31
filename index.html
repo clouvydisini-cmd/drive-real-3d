@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Drive Real 3D</title>
+<style>
+  html,body{margin:0;padding:0;overflow:hidden;background:#000;font-family:system-ui,sans-serif;touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none;}
+  canvas{display:block;touch-action:none;}
+  #controls{position:fixed;top:20px;left:20px;color:#fff;background:rgba(0,0,0,.45);padding:10px 14px;border-radius:8px;font-size:13px;line-height:1.6;z-index:10;backdrop-filter:blur(4px);}
+  #title{position:fixed;top:20px;right:20px;color:#fff;font-size:22px;font-weight:700;z-index:10;text-shadow:0 2px 6px rgba(0,0,0,.6);}
+  #hud{position:fixed;bottom:24px;left:24px;color:#fff;z-index:10;pointer-events:none;text-shadow:0 2px 4px rgba(0,0,0,.6);}
+  #speed{font-size:56px;font-weight:800;line-height:1;}
+  #unit{font-size:16px;opacity:.8;margin-left:6px;}
+  #minimap{position:fixed;bottom:24px;right:24px;width:150px;height:150px;border-radius:50%;border:2px solid rgba(255,255,255,.4);background:rgba(0,0,0,.5);z-index:10;}
+  #touch{position:fixed;inset:0;pointer-events:none;z-index:11;}
+  #touch button{position:absolute;pointer-events:auto;width:68px;height:68px;border-radius:50%;border:none;background:rgba(255,255,255,.22);color:#fff;font-size:20px;font-weight:700;backdrop-filter:blur(4px);user-select:none;-webkit-user-select:none;touch-action:none;}
+  #tLeft{left:18px;bottom:86px;} #tRight{left:96px;bottom:86px;}
+  #tGas{right:18px;bottom:136px;} #tBrake{right:18px;bottom:58px;}
+  @media (pointer: fine){ #touch{display:none;} }
+</style>
+</head>
+<body>
+<div id="controls">W/S: Gas / Rem<br>A/D: Belok<br>Space: Rem tangan<br>R: Reset</div>
+<div id="title">Drive Real 3D</div>
+<div id="hud"><span id="speed">0</span><span id="unit">km/h</span></div>
+<canvas id="minimap"></canvas>
+<div id="touch"><button id="tLeft">◀</button><button id="tRight">▶</button><button id="tGas">GAS</button><button id="tBrake">REM</button></div>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js"
+  }
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+// ---------- Height (terrain) ----------
+function heightAt(x, z) {
+  let h = 0;
+  h += 6 * Math.sin(x*0.02) * Math.cos(z*0.015);
+  h += 3 * Math.sin(x*0.05 + 1.3) * Math.sin(z*0.04 + 0.7);
+  h += 1.4 * Math.sin(x*0.12 + z*0.08);
+  h += 0.8 * Math.cos(x*0.23 - z*0.17);
+  return h;
+}
+
+// ---------- Renderer ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(60, window.innerWidth/window.innerHeight, 0.1, 600);
+scene.fog = new THREE.Fog(0xa8c8e8, 90, 280);
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth/window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// ---------- Sky sphere with shader ----------
+const sunDir = new THREE.Vector3(0.5, 0.55, 0.35).normalize();
+const skyGeo = new THREE.SphereGeometry(500, 32, 16);
+const skyMat = new THREE.ShaderMaterial({
+  side: THREE.BackSide,
+  depthWrite: false,
+  uniforms: { sunDir: { value: sunDir } },
+  vertexShader: `
+    varying vec3 vW;
+    void main(){ vW = (modelMatrix*vec4(position,1.0)).xyz; gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.0); }
+  `,
+  fragmentShader: `
+    varying vec3 vW;
+    uniform vec3 sunDir;
+    void main(){
+      vec3 d = normalize(vW);
+      float h = d.y;
+      vec3 col = mix(vec3(0.55,0.62,0.72), vec3(0.12,0.32,0.68), smoothstep(-0.05,0.55,h));
+      float sun = pow(max(dot(d,sunDir),0.0), 256.0);
+      col += vec3(1.0,0.92,0.7)*sun*3.0;
+      float glow = pow(max(dot(d,sunDir),0.0), 8.0)*0.4;
+      col += vec3(1.0,0.85,0.6)*glow;
+      gl_FragColor = vec4(col,1.0);
+    }
+  `
+});
+const sky = new THREE.Mesh(skyGeo, skyMat);
+scene.add(sky);
+
+// clouds
+const cloudMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, depthWrite: false });
+for (let i = 0; i < 26; i++) {
+  const g = new THREE.SphereGeometry(6 + Math.random()*6, 8, 6);
+  const m = new THREE.Mesh(g, cloudMat);
+  const ang = Math.random()*Math.PI*2;
+  const r = 80 + Math.random()*200;
+  m.position.set(Math.cos(ang)*r, 55 + Math.random()*30, Math.sin(ang)*r);
+  m.scale.set(1 + Math.random()*1.5, 0.35, 1 + Math.random()*1.5);
+  scene.add(m);
+}
+
+// ---------- Lighting ----------
+const ambient = new THREE.AmbientLight(0xffffff, 0.45);
+scene.add(ambient);
+const hemi = new THREE.HemisphereLight(0x87ceeb, 0x3d5c3d, 0.5);
+scene.add(hemi);
+const dirLight = new THREE.DirectionalLight(0xfff4e0, 1.35);
+dirLight.position.copy(sunDir).multiplyScalar(120);
+dirLight.castShadow = true;
+dirLight.shadow.mapSize.set(2048,2048);
+dirLight.shadow.camera.near = 1;
+dirLight.shadow.camera.far = 320;
+dirLight.shadow.camera.left = -150;
+dirLight.shadow.camera.right = 150;
+dirLight.shadow.camera.top = 150;
+dirLight.shadow.camera.bottom = -150;
+dirLight.shadow.bias = -0.0005;
+scene.add(dirLight);
+
+// ---------- Terrain ----------
+const size = 400, segs = 160;
+const tGeo = new THREE.PlaneGeometry(size, size, segs, segs);
+tGeo.rotateX(-Math.PI/2);
+const tPos = tGeo.attributes.position;
+const tCol = new Float32Array(tPos.count*3);
+for (let i = 0; i < tPos.count; i++) {
+  const x = tPos.getX(i), z = tPos.getZ(i);
+  const h = heightAt(x,z);
+  tPos.setY(i, h);
+  let g = 0.32 + (h+2)*0.025;
+  g = Math.max(0.18, Math.min(0.55, g));
+  tCol[i*3]   = 0.22 + (h+2)*0.01;
+  tCol[i*3+1] = g;
+  tCol[i*3+2] = 0.16;
+}
+tGeo.setAttribute('color', new THREE.BufferAttribute(tCol,3));
+tGeo.computeVertexNormals();
+const terrain = new THREE.Mesh(tGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.92, metalness: 0.02 }));
+terrain.receiveShadow = true;
+scene.add(terrain);
+
+// ---------- Road ----------
+const roadPts = [];
+const RN = 90;
+for (let i = 0; i < RN; i++) {
+  const t = i/RN * Math.PI*2;
+  const r = 105 + 22*Math.sin(3*t) + 9*Math.sin(7*t) + 4*Math.sin(13*t);
+  const x = r*Math.cos(t);
+  const z = r*Math.sin(t);
+  roadPts.push(new THREE.Vector3(x, heightAt(x,z)+0.08, z));
+}
+roadPts.push(roadPts[0].clone());
+
+const roadW = 9;
+const rVerts = [], rUvs = [], rIdx = [];
+const RM = roadPts.length;
+for (let i = 0; i < RM; i++) {
+  const p = roadPts[i];
+  const next = roadPts[Math.min(i+1, RM-1)];
+  const dir = new THREE.Vector3().subVectors(next,p);
+  if (dir.length() < 1e-6) dir.set(1,0,0);
+  dir.normalize();
+  const right = new THREE.Vector3().crossVectors(dir, new THREE.Vector3(0,1,0));
+  if (right.length() < 1e-6) right.set(1,0,0);
+  right.normalize();
+  const l = p.clone().addScaledVector(right, -roadW/2);
+  const rr = p.clone().addScaledVector(right, roadW/2);
+  rVerts.push(l.x,l.y,l.z, rr.x,rr.y,rr.z);
+  rUvs.push(0, i*0.4, 1, i*0.4);
+}
+for (let i = 0; i < RM-1; i++) {
+  const a=i*2, b=i*2+1, c=(i+1)*2, d=(i+1)*2+1;
+  rIdx.push(a,c,b, b,c,d);
+}
+const roadGeo = new THREE.BufferGeometry();
+roadGeo.setAttribute('position', new THREE.Float32BufferAttribute(rVerts,3));
+roadGeo.setAttribute('uv', new THREE.Float32BufferAttribute(rUvs,2));
+roadGeo.setIndex(rIdx);
+roadGeo.computeVertexNormals();
+const road = new THREE.Mesh(roadGeo, new THREE.MeshStandardMaterial({ color: 0x333333, roughness: 0.8, metalness: 0.05 }));
+road.receiveShadow = true;
+scene.add(road);
+
+// center dashed line
+const dashMat = new THREE.MeshBasicMaterial({ color: 0xffe082 });
+for (let i = 0; i < RM-1; i++) {
+  if (i % 3 !== 0) continue;
+  const p = roadPts[i];
+  const next = roadPts[i+1];
+  const dir = new THREE.Vector3().subVectors(next,p);
+  const len = Math.min(dir.length(), 2.5);
+  dir.normalize();
+  const dash = new THREE.Mesh(new THREE.PlaneGeometry(0.18, len), dashMat);
+  dash.position.copy(p).addScaledVector(dir, len/2);
+  dash.position.y += 0.02;
+  dash.rotation.x = -Math.PI/2;
+  const ang = Math.atan2(dir.x, dir.z);
+  dash.rotation.z = -ang;
+  scene.add(dash);
+}
+
+// ---------- Trees ----------
+const trunkGeo = new THREE.CylinderGeometry(0.22,0.32,2,6);
+const foliageGeo = new THREE.ConeGeometry(1.5,3.2,8);
+const trunkMat = new THREE.MeshStandardMaterial({ color: 0x5a3a20, roughness: 0.9 });
+const foliageMat = new THREE.MeshStandardMaterial({ color: 0x2d6a2d, roughness: 0.85 });
+const trunkInst = new THREE.InstancedMesh(trunkGeo, trunkMat, 500);
+const foliageInst = new THREE.InstancedMesh(foliageGeo, foliageMat, 500);
+trunkInst.castShadow = true; foliageInst.castShadow = true;
+scene.add(trunkInst); scene.add(foliageInst);
+const dummy = new THREE.Object3D();
+let ti = 0;
+for (let attempt = 0; attempt < 3000 && ti < 500; attempt++) {
+  const x = (Math.random()-0.5)*370;
+  const z = (Math.random()-0.5)*370;
+  let nearRoad = false;
+  for (const rp of roadPts) { if (Math.hypot(rp.x-x, rp.z-z) < 8) { nearRoad = true; break; } }
+  if (nearRoad) continue;
+  const h = heightAt(x,z);
+  if (h < -0.5) continue;
+  const s = 0.65 + Math.random()*0.85;
+  dummy.position.set(x, h + 1.0*s, z);
+  dummy.scale.set(s,s,s);
+  dummy.rotation.y = Math.random()*Math.PI*2;
+  dummy.updateMatrix();
+  trunkInst.setMatrixAt(ti, dummy.matrix);
+  dummy.position.set(x, h + 1.0*s + 1.3*s, z);
+  dummy.updateMatrix();
+  foliageInst.setMatrixAt(ti, dummy.matrix);
+  ti++;
+}
+trunkInst.count = ti; foliageInst.count = ti;
+trunkInst.instanceMatrix.needsUpdate = true;
+foliageInst.instanceMatrix.needsUpdate = true;
+
+// ---------- Rocks ----------
+const rockMat = new THREE.MeshStandardMaterial({ color: 0x7a7a7a, roughness: 0.95 });
+for (let i = 0; i < 60; i++) {
+  const x = (Math.random()-0.5)*360, z = (Math.random()-0.5)*360;
+  let nearRoad=false;
+  for (const rp of roadPts) if (Math.hypot(rp.x-x,rp.z-z)<6){nearRoad=true;break;}
+  if (nearRoad) continue;
+  const h = heightAt(x,z);
+  if (h < -0.5) continue;
+  const s = 0.4 + Math.random()*1.2;
+  const rock = new THREE.Mesh(new THREE.DodecahedronGeometry(s,0), rockMat);
+  rock.position.set(x, h + s*0.4, z);
+  rock.rotation.set(Math.random()*Math.PI, Math.random()*Math.PI, Math.random()*Math.PI);
+  rock.castShadow = true; rock.receiveShadow = true;
+  scene.add(rock);
+}
+
+// ---------- Car ----------
+const car = new THREE.Group();
+const bodyMat = new THREE.MeshStandardMaterial({ color: 0xd32f2f, roughness: 0.35, metalness: 0.4 });
+const body = new THREE.Mesh(new THREE.BoxGeometry(1.85,0.55,3.7), bodyMat);
+body.position.y = 0.42; body.castShadow = true;
+car.add(body);
+const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.5,0.48,1.9), new THREE.MeshStandardMaterial({ color: 0x1a1a2e, roughness: 0.25, metalness: 0.6 }));
+cabin.position.set(0,0.88,-0.15); cabin.castShadow = true;
+car.add(cabin);
+const wheelGeo = new THREE.CylinderGeometry(0.33,0.33,0.26,14);
+const wheelMat = new THREE.MeshStandardMaterial({ color: 0x111111, roughness: 0.7 });
+const wheels = [];
+for (const [x,z] of [[-0.95,1.25],[0.95,1.25],[-0.95,-1.35],[0.95,-1.35]]) {
+  const w = new THREE.Mesh(wheelGeo, wheelMat);
+  w.position.set(x,0.33,z);
+  w.castShadow = true;
+  car.add(w);
+  wheels.push(w);
+}
+// headlights
+for (const x of [-0.6,0.6]) {
+  const hl = new THREE.Mesh(new THREE.SphereGeometry(0.12,8,8), new THREE.MeshBasicMaterial({color:0xfff7d0}));
+  hl.position.set(x,0.45,1.86);
+  car.add(hl);
+}
+scene.add(car);
+
+// ---------- Car state ----------
+let carX = roadPts[0].x + 3, carZ = roadPts[0].z, carY = heightAt(carX,carZ);
+let heading = 0;
+let speed = 0;
+const maxSpeed = 60, maxRev = 20;
+const accel = 32, brake = 55, friction = 14;
+const steerMax = 0.55;
+let steer = 0;
+let spinAccum = 0;
+
+const keys = {};
+window.addEventListener('keydown', e => {
+  keys[e.key.toLowerCase()] = true;
+  if (e.key === ' ') e.preventDefault();
+});
+window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+document.addEventListener('touchmove', e => { e.preventDefault(); }, {passive:false});
+document.addEventListener('gesturestart', e => { e.preventDefault(); });
+function bindTouch(id, key) {
+  const btn = document.getElementById(id);
+  if (!btn) return;
+  const down = (e) => { e.preventDefault(); keys[key] = true; btn.style.background = 'rgba(255,255,255,.45)'; };
+  const up = (e) => { e.preventDefault(); keys[key] = false; btn.style.background = 'rgba(255,255,255,.22)'; };
+  btn.addEventListener('touchstart', down, {passive:false});
+  btn.addEventListener('touchend', up, {passive:false});
+  btn.addEventListener('touchcancel', up, {passive:false});
+  btn.addEventListener('mousedown', down);
+  btn.addEventListener('mouseup', up);
+  btn.addEventListener('mouseleave', up);
+}
+bindTouch('tLeft','a'); bindTouch('tRight','d'); bindTouch('tGas','w'); bindTouch('tBrake','s');
+
+// ---------- Minimap ----------
+const mmCanvas = document.getElementById('minimap');
+const mmCtx = mmCanvas.getContext('2d');
+mmCanvas.width = 150; mmCanvas.height = 150;
+
+function drawMinimap() {
+  mmCtx.clearRect(0,0,150,150);
+  mmCtx.fillStyle = 'rgba(0,0,0,0.55)';
+  mmCtx.fillRect(0,0,150,150);
+  mmCtx.strokeStyle = '#999';
+  mmCtx.lineWidth = 2;
+  mmCtx.beginPath();
+  for (let i = 0; i < roadPts.length; i++) {
+    const rp = roadPts[i];
+    const mx = 75 + (rp.x/400)*75;
+    const my = 75 + (rp.z/400)*75;
+    if (i===0) mmCtx.moveTo(mx,my); else mmCtx.lineTo(mx,my);
+  }
+  mmCtx.stroke();
+  const cx = 75 + (carX/400)*75;
+  const cy = 75 + (carZ/400)*75;
+  mmCtx.fillStyle = '#f44';
+  mmCtx.beginPath(); mmCtx.arc(cx,cy,4,0,Math.PI*2); mmCtx.fill();
+  mmCtx.strokeStyle = '#f44'; mmCtx.lineWidth = 2;
+  mmCtx.beginPath();
+  mmCtx.moveTo(cx,cy);
+  mmCtx.lineTo(cx + Math.sin(heading)*11, cy + Math.cos(heading)*11);
+  mmCtx.stroke();
+}
+
+// ---------- Update ----------
+function updateCar(dt) {
+  const fwd = keys['w'] || keys['arrowup'];
+  const bwd = keys['s'] || keys['arrowdown'];
+  const left = keys['a'] || keys['arrowleft'];
+  const right = keys['d'] || keys['arrowright'];
+  const handbrake = keys[' '];
+
+  if (fwd) speed += accel*dt;
+  if (bwd) speed -= (speed>0 ? brake : accel*0.6)*dt;
+  if (!fwd && !bwd) {
+    speed -= Math.sign(speed)*friction*dt;
+    if (Math.abs(speed) < 0.4) speed = 0;
+  }
+  if (handbrake) speed -= Math.sign(speed)*70*dt;
+  speed = Math.max(-maxRev, Math.min(maxSpeed, speed));
+
+  const steerInput = (left?1:0) - (right?1:0);
+  const speedFactor = Math.min(Math.abs(speed)/12, 1);
+  const targetSteer = steerInput * steerMax * (0.35 + 0.65*speedFactor);
+  steer += (targetSteer - steer) * (1 - Math.exp(-10*dt));
+  if (Math.abs(speed) > 0.5) {
+    heading += steer * Math.sign(speed) * dt * 3.2;
+  }
+
+  carX += Math.sin(heading) * speed * dt;
+  carZ += Math.cos(heading) * speed * dt;
+  // bounds
+  if (carX > 195) { carX = 195; speed *= 0.3; }
+  if (carX < -195) { carX = -195; speed *= 0.3; }
+  if (carZ > 195) { carZ = 195; speed *= 0.3; }
+  if (carZ < -195) { carZ = -195; speed *= 0.3; }
+  carY = heightAt(carX, carZ) + 0.12;
+
+  car.position.set(carX, carY, carZ);
+  car.rotation.y = heading;
+  spinAccum += speed*dt*2.2;
+  for (let i = 0; i < wheels.length; i++) {
+    const w = wheels[i];
+    const isFront = i < 2;
+    w.rotation.set(spinAccum, isFront ? steer*0.7 : 0, Math.PI/2);
+  }
+
+  // camera chase
+  const off = new THREE.Vector3(0, 5.5, -11);
+  off.applyAxisAngle(new THREE.Vector3(0,1,0), heading);
+  const targetCam = new THREE.Vector3(carX + off.x, carY + off.y, carZ + off.z);
+  camera.position.lerp(targetCam, 1 - Math.exp(-7*dt));
+  camera.lookAt(carX, carY + 0.8, carZ);
+
+  if (keys['r']) {
+    carX = roadPts[0].x + 3; carZ = roadPts[0].z; speed = 0; heading = 0; steer = 0;
+    keys['r'] = false;
+  }
+
+  document.getElementById('speed').textContent = Math.round(Math.abs(speed)*3.6);
+}
+
+// ---------- Loop ----------
+let last = performance.now();
+function loop() {
+  requestAnimationFrame(loop);
+  const now = performance.now();
+  const dt = Math.min((now-last)/1000, 0.05);
+  last = now;
+  updateCar(dt);
+  drawMinimap();
+  renderer.render(scene, camera);
+}
+loop();
+</script>
+</body>
+</html>
